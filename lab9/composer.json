@@ -1,0 +1,6 @@
+{
+    "require": {
+        "ezyang/htmlpurifier": "*",
+        "phpmailer/phpmailer": "^7.5"
+    }
+}
