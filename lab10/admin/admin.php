@@ -20,6 +20,7 @@ require_once __DIR__ . '/../vendor/autoload.php';
 try {
     require_once __DIR__ . '/cfg_admin.php';
     require_once __DIR__ . '/../cfg_auth.php';
+    require_once __DIR__ . '/kategorie.php';
 } catch (PDOException $e) {
     error_log('Błąd połączenia z bazą w admin.php: ' . $e->getMessage());
     http_response_code(500);
@@ -299,6 +300,12 @@ $blad_dodawania = '';
 $blad_usuwania = '';
 $dane_edycji = [];
 $dane_nowej = [];
+$blad_kategorii = '';
+$dane_kategorii = [
+    'id'    => 0,
+    'nazwa' => '',
+    'matka' => 'glowna',
+];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!SprawdzCsrf()) {
@@ -522,11 +529,107 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
     }
+
+    if (isset($_POST['kat_zapisz_nowa'])) {
+        if (!SprawdzSesjeAdmina($pdo_auth)) {
+            http_response_code(403);
+            exit('Błąd 403: Brak dostępu do zapisu.');
+        }
+
+        $wszystkie = PobierzKategorie($pdo_admin);
+        $wynik = WalidujDaneKategorii($_POST['nazwa'] ?? null, $_POST['matka'] ?? null, $wszystkie, null);
+
+        $dane_kategorii = [
+            'id'    => 0,
+            'nazwa' => $wynik['nazwa'],
+            'matka' => is_string($_POST['matka'] ?? null) ? $_POST['matka'] : 'glowna',
+        ];
+
+        if (!$wynik['ok']) {
+            http_response_code(400);
+            $blad_kategorii = $wynik['blad'];
+        } else {
+            DodajKategorie($pdo_admin, $wynik['nazwa'], $wynik['matka']);
+            header('Location: admin.php?akcja=kategorie&komunikat=kat_dodano', true, 303);
+            exit;
+        }
+    }
+
+    if (isset($_POST['kat_zapisz_edycje'])) {
+        if (!SprawdzSesjeAdmina($pdo_auth)) {
+            http_response_code(403);
+            exit('Błąd 403: Brak dostępu do zapisu.');
+        }
+
+        $raw_id = $_POST['id'] ?? null;
+        $id_ok = !is_array($raw_id) && filter_var($raw_id, FILTER_VALIDATE_INT) !== false && (int)$raw_id >= 1;
+
+        if (!$id_ok) {
+            http_response_code(400);
+            $blad_kategorii = 'Nieprawidłowy identyfikator kategorii.';
+        } else {
+            $edit_id = (int)$raw_id;
+            $istnieje = PobierzKategoriePoId($pdo_admin, $edit_id);
+
+            if ($istnieje === null) {
+                http_response_code(404);
+                $blad_kategorii = 'Nie znaleziono kategorii o podanym ID.';
+            } else {
+                $wszystkie = PobierzKategorie($pdo_admin);
+                $wynik = WalidujDaneKategorii($_POST['nazwa'] ?? null, $_POST['matka'] ?? null, $wszystkie, $edit_id);
+
+                $dane_kategorii = [
+                    'id'    => $edit_id,
+                    'nazwa' => $wynik['nazwa'],
+                    'matka' => is_string($_POST['matka'] ?? null) ? $_POST['matka'] : 'glowna',
+                ];
+
+                if (!$wynik['ok']) {
+                    http_response_code(400);
+                    $blad_kategorii = $wynik['blad'];
+                } else {
+                    ZaktualizujKategorie($pdo_admin, $edit_id, $wynik['nazwa'], $wynik['matka']);
+                    header('Location: admin.php?akcja=kategorie&komunikat=kat_zapisano', true, 303);
+                    exit;
+                }
+            }
+        }
+    }
+
+    if (isset($_POST['kat_potwierdz_usuniecie'])) {
+        if (!SprawdzSesjeAdmina($pdo_auth)) {
+            http_response_code(403);
+            exit('Błąd 403: Brak dostępu do zapisu.');
+        }
+
+        $raw_id = $_POST['id'] ?? null;
+        $id_ok = !is_array($raw_id) && filter_var($raw_id, FILTER_VALIDATE_INT) !== false && (int)$raw_id >= 1;
+
+        if (!$id_ok) {
+            http_response_code(400);
+            $blad_kategorii = 'Nieprawidłowy identyfikator kategorii.';
+        } else {
+            $del_id = (int)$raw_id;
+            $istnieje = PobierzKategoriePoId($pdo_admin, $del_id);
+
+            if ($istnieje === null) {
+                http_response_code(404);
+                $blad_kategorii = 'Nie znaleziono kategorii o podanym ID.';
+            } elseif (CzyKategoriaMaDzieci($pdo_admin, $del_id)) {
+                http_response_code(409);
+                $blad_kategorii = 'Nie można usunąć kategorii, która posiada podkategorie.';
+            } else {
+                UsunKategorie($pdo_admin, $del_id);
+                header('Location: admin.php?akcja=kategorie&komunikat=kat_usunieto', true, 303);
+                exit;
+            }
+        }
+    }
 }
 
 $czy_zalogowany = SprawdzSesjeAdmina($pdo_auth);
 
-$dozwolone_akcje = ['lista', 'dodaj', 'edytuj', 'usun'];
+$dozwolone_akcje = ['lista', 'dodaj', 'edytuj', 'usun', 'kategorie', 'kat_dodaj', 'kat_edytuj', 'kat_usun'];
 $raw_akcja = $_GET['akcja'] ?? 'lista';
 $akcja = (is_string($raw_akcja) && in_array($raw_akcja, $dozwolone_akcje, true)) ? $raw_akcja : 'lista';
 ?>
@@ -549,7 +652,10 @@ $akcja = (is_string($raw_akcja) && in_array($raw_akcja, $dozwolone_akcje, true))
                 <?php echo PoleCsrf(); ?>
                 <button type="submit" name="wyloguj" value="1">Wyloguj</button>
             </form>
-
+            <p>
+                <a href="admin.php">Podstrony</a>
+                <a href="admin.php?akcja=kategorie">Kategorie</a>
+            </p>
             <?php
             switch ($akcja) {
                 case 'dodaj':
@@ -569,7 +675,49 @@ $akcja = (is_string($raw_akcja) && in_array($raw_akcja, $dozwolone_akcje, true))
                         : 0;
                     echo UsunPodstrone($pdo_admin, $del_id, $blad_usuwania);
                     break;
-                case 'lista':
+case 'kategorie':
+                    $kom = $_GET['komunikat'] ?? '';
+                    if ($kom === 'kat_dodano') {
+                        echo '<p class="success">Nowa kategoria została dodana.</p>';
+                    } elseif ($kom === 'kat_zapisano') {
+                        echo '<p class="success">Zmiany w kategorii zostały zapisane.</p>';
+                    } elseif ($kom === 'kat_usunieto') {
+                        echo '<p class="success">Kategoria została usunięta.</p>';
+                    }
+                    echo ListaKategorii(PobierzKategorie($pdo_admin));
+                    break;
+                case 'kat_dodaj':
+                    echo FormularzKategorii(PobierzKategorie($pdo_admin), $dane_kategorii, false, $blad_kategorii);
+                    break;
+                case 'kat_edytuj':
+                    $raw_get_id = $_GET['id'] ?? null;
+                    $edit_id = (!is_array($raw_get_id) && filter_var($raw_get_id, FILTER_VALIDATE_INT) !== false)
+                        ? (int)$raw_get_id
+                        : 0;
+                    $wszystkie = PobierzKategorie($pdo_admin);
+                    if ($blad_kategorii === '') {
+                        $rekord = ($edit_id >= 1) ? PobierzKategoriePoId($pdo_admin, $edit_id) : null;
+                        if ($rekord === null) {
+                            http_response_code($edit_id >= 1 ? 404 : 400);
+                            echo '<p class="error">Nie znaleziono kategorii o podanym ID.</p>';
+                            echo '<p><a href="admin.php?akcja=kategorie">Powrót do kategorii</a></p>';
+                            break;
+                        }
+                        $dane_kategorii = [
+                            'id'    => $rekord['id'],
+                            'nazwa' => $rekord['nazwa'],
+                            'matka' => ($rekord['matka'] === null) ? 'glowna' : (string)$rekord['matka'],
+                        ];
+                    }
+                    echo FormularzKategorii($wszystkie, $dane_kategorii, true, $blad_kategorii);
+                    break;
+                case 'kat_usun':
+                    $raw_get_id = $_GET['id'] ?? null;
+                    $del_id = (!is_array($raw_get_id) && filter_var($raw_get_id, FILTER_VALIDATE_INT) !== false)
+                        ? (int)$raw_get_id
+                        : 0;
+                    echo PotwierdzUsuniecieKategorii($pdo_admin, $del_id, $blad_kategorii);
+                    break;
                 default:
                     $kom = $_GET['komunikat'] ?? '';
                     if ($kom === 'zapisano') {
